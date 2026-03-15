@@ -65,7 +65,6 @@ enum Quota {
   PremiumTatkal = "PT",
   Ladies = "LD",
   SeniorCitizen = "SS",
-  Divyaang = "DP",
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -76,15 +75,29 @@ const quota = Quota.General
 const seatClass = SeatClass.ThirdAC
 const sleepDurationMs = 1000;
 const BASE_DATE = "10-04-2026";
-const maxDateChecks = 3; 
+const maxDateChecks = 7; 
+const maxRetries = 3;
+const baseDelayMs = 500;
 
 function getNextDate(startDateStr: string): string {
-  const start = new Date(startDateStr);
+  const [dayStr, monthStr, yearStr] = startDateStr.split('-');
+
+  if (!dayStr || !monthStr || !yearStr) {
+    throw new Error('Invalid date format. Expected DD-MM-YYYY');
+  }
+  
+  const start = new Date(
+    parseInt(yearStr, 10), 
+    parseInt(monthStr, 10) - 1, 
+    parseInt(dayStr, 10)
+  );
+
   start.setDate(start.getDate() + 1);
-  const day = String(start.getDate()).padStart(2, '0');
-  const month = String(start.getMonth() + 1).padStart(2, '0');
-  const year = start.getFullYear();
-  return `${day}-${month}-${year}`;
+  const nextDay = String(start.getDate()).padStart(2, '0');
+  const nextMonth = String(start.getMonth() + 1).padStart(2, '0');
+  const nextYear = start.getFullYear();
+
+  return `${nextDay}-${nextMonth}-${nextYear}`;
 }
 
 /**
@@ -111,7 +124,8 @@ async function withRetry<T>(
         if (result.error === "Too many requests") {
           attempt++;
           if (attempt >= maxRetries) {
-            throw new Error(`[${contextName}] Failed after ${maxRetries} attempts: ${JSON.stringify(result)}`);
+            console.error(`[${contextName}] Failed after ${maxRetries} attempts: ${JSON.stringify(result)}`);
+            return {} as T;
           }
 
           const delay = baseDelayMs * Math.pow(2, attempt - 1);
@@ -138,8 +152,8 @@ async function fetchAllTrainData() {
         console.log(`Searching route: ${fs} -> ${es}`);
         const result = await withRetry(
           () => searchTrainBetweenStations(fs, es),
-          3,
-          500,
+          maxRetries,
+          baseDelayMs,
           `searchTrainBetweenStations(${fs}, ${es})`
         );
 
@@ -155,8 +169,8 @@ async function fetchAllTrainData() {
             while (dateAttempts < maxDateChecks) {
               seatAvail = await withRetry(
                 () => getAvailability(data.train_no, fs, es, searchDate, seatClass, quota),
-                3,
-                500,
+                maxRetries,
+                baseDelayMs,
                 `getAvailability(Train: ${data.train_no}, Date: ${searchDate})`
               );
 
@@ -182,7 +196,7 @@ async function fetchAllTrainData() {
                     avail_date: avail.date, 
                     train_no: data.train_no,
                     train_name: data.train_name,
-                    searched_for_date: BASE_DATE, 
+                    searched_for_date: searchDate, 
                     status: avail.status,
                     availabilityText: avail.availabilityText,
                     prediction: avail.prediction,
