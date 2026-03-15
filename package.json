@@ -1,0 +1,15 @@
+{
+  "name": "train-finder",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/bun": "^1.3.10"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "irctc-connect": "^2.1.3"
+  }
+}
