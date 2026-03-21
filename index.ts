@@ -122,6 +122,40 @@ function getNextDate(startDateStr: string): string {
   return `${nextDay}-${nextMonth}-${nextYear}`;
 }
 
+function parseRunningDays(runningDaysStr: string | undefined): number[] {
+  if (!runningDaysStr) return [0, 1, 2, 3, 4, 5, 6];
+
+  const validDays: number[] = [];
+
+  if (runningDaysStr.length === 7) {
+    if (runningDaysStr[0] === '1') validDays.push(0);
+    if (runningDaysStr[1] === '1') validDays.push(1);
+    if (runningDaysStr[2] === '1') validDays.push(2);
+    if (runningDaysStr[3] === '1') validDays.push(3);
+    if (runningDaysStr[4] === '1') validDays.push(4);
+    if (runningDaysStr[5] === '1') validDays.push(5);
+    if (runningDaysStr[6] === '1') validDays.push(6);
+  }
+
+  return validDays;
+}
+
+function getDayOfWeekIndex(dateStr: string): number {
+  const [dayStr, monthStr, yearStr] = dateStr.split('-');
+
+  if (!dayStr || !monthStr || !yearStr) {
+    throw new Error('Invalid date format. Expected DD-MM-YYYY');
+  }
+
+  const date = new Date(
+    parseInt(yearStr, 10),
+    parseInt(monthStr, 10) - 1,
+    parseInt(dayStr, 10)
+  );
+
+  return date.getDay();
+}
+
 /**
  * Standard Exponential Backoff and Retry mechanism.
  * @param fn The async function to execute.
@@ -164,7 +198,7 @@ async function withRetry<T>(
       attempt++;
       if (attempt >= maxRetries) {
         console.error(`[${contextName}] Completely failed after ${maxRetries} proxy/network attempts.`);
-        return {} as T; 
+        return {} as T;
       }
 
       const delay = baseDelayMs * Math.pow(2, attempt - 1);
@@ -204,8 +238,19 @@ async function fetchAllTrainData() {
             let searchDate = BASE_DATE;
             let dateAttempts = 0;
             let seatAvail: any;
+            // offsets: 0-Sun, 1-Mon, ..., 6-Sat (NOTE: but for some trains it starts from Monday as 0, so we need to adjust accordingly)
+            const validDays = parseRunningDays(data.running_days);
 
             while (dateAttempts < maxDateChecks) {
+              const targetDayIndex = getDayOfWeekIndex(searchDate);
+
+              if (!validDays.includes(targetDayIndex)) {
+                console.log(`[Train ${data.train_no}] Local check: Doesn't run on ${searchDate}. Skipping API request.`);
+                searchDate = getNextDate(searchDate);
+                dateAttempts++;
+                continue;
+              }
+
               seatAvail = await withRetry(
                 () => getAvailability(data.train_no, fs, es, searchDate, seatClass, quota),
                 maxRetries,
