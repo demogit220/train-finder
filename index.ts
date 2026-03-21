@@ -1,19 +1,23 @@
-const originalFetch = globalThis.fetch;
+import { ProxyPool } from './proxyPool';
+import { searchTrainBetweenStations, getAvailability } from 'irctc-connect';
 
-// Override global fetch to inject headers
-globalThis.fetch = (url: string | Request | URL, init?: RequestInit) => {
-  const headers = new Headers(init?.headers);
+enum SeatClass {
+  Sleeper = "SL",
+  ThirdAC = "3A",
+  SecondAC = "2A",
+  FirstAC = "1A",
+  ThirdACEconomy = "3E",
+  ChairCar = "CC",
+  ExecutiveChairCar = "EC",
+}
 
-  // Mask as a real Chrome browser
-  headers.set('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36');
-  headers.set('Referer', 'https://erail.in/');
-
-  return originalFetch(url, { ...init, headers });
-};
-
-import {
-  checkPNRStatus, getTrainInfo, trackTrain, liveAtStation, searchTrainBetweenStations, getAvailability
-} from 'irctc-connect';
+enum Quota {
+  General = "GN",
+  Tatkal = "TQ",
+  PremiumTatkal = "PT",
+  Ladies = "LD",
+  SeniorCitizen = "SS",
+}
 
 interface TrainAvailability {
   quota: Quota;
@@ -49,35 +53,53 @@ interface IRCTCSearchResponse {
   message?: string
 }
 
-enum SeatClass {
-  Sleeper = "SL",
-  ThirdAC = "3A",
-  SecondAC = "2A",
-  FirstAC = "1A",
-  ThirdACEconomy = "3E",
-  ChairCar = "CC",
-  ExecutiveChairCar = "EC",
-}
-
-enum Quota {
-  General = "GN",
-  Tatkal = "TQ",
-  PremiumTatkal = "PT",
-  Ladies = "LD",
-  SeniorCitizen = "SS",
-}
-
+const USE_PROXY = false;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const startStations: string[] = ["LTT", "CSTM", "KYN", "BDTS", "BCT", "PUNE", "DR", "BVI"]
-const toStations: string[] = ["GAYA", "HWH", "DDU", "PRYJ", "BSB", "BCY", "VGLJ"]
+const toStations: string[] = ["DNR", "PNBE", "GAYA", "HWH", "DDU", "PRYJ", "BSB", "BCY", "VGLJ"]
 const all_trains: TrainData[] = []
 const quota = Quota.General
 const seatClass = SeatClass.ThirdAC
 const sleepDurationMs = 1000;
 const BASE_DATE = "10-04-2026";
-const maxDateChecks = 7; 
+const maxDateChecks = 7;
 const maxRetries = 3;
 const baseDelayMs = 500;
+const rateLimitDelayMs = 60 * 1000;
+const originalFetch = globalThis.fetch;
+
+if (USE_PROXY) {
+  const pool = new ProxyPool(
+    "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/countries/IN/data.txt"
+  );
+
+  await pool.load();
+  await pool.validate();
+}
+
+globalThis.fetch = async (url: string | Request | URL, init?: RequestInit) => {
+  const headers = new Headers(init?.headers);
+
+  headers.set('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36');
+  headers.set('Referer', 'https://erail.in/');
+
+  const fetchOptions: any = {
+    ...init,
+    headers,
+    signal: AbortSignal.timeout(15000),
+  };
+
+  // Conditionally add the proxy if the user wants it
+  if (USE_PROXY) {
+    const proxy = pool.getRandom();
+    if (proxy) {
+      fetchOptions.proxy = `http://${proxy}`;
+      console.log(`Routing through proxy: ${proxy}`);
+    }
+  }
+
+  return originalFetch(url, fetchOptions);
+};
 
 function getNextDate(startDateStr: string): string {
   const [dayStr, monthStr, yearStr] = startDateStr.split('-');
@@ -85,10 +107,10 @@ function getNextDate(startDateStr: string): string {
   if (!dayStr || !monthStr || !yearStr) {
     throw new Error('Invalid date format. Expected DD-MM-YYYY');
   }
-  
+
   const start = new Date(
-    parseInt(yearStr, 10), 
-    parseInt(monthStr, 10) - 1, 
+    parseInt(yearStr, 10),
+    parseInt(monthStr, 10) - 1,
     parseInt(dayStr, 10)
   );
 
@@ -122,6 +144,7 @@ async function withRetry<T>(
         console.error(`[${contextName}] Error: ${result.error}`);
 
         if (result.error === "Too many requests") {
+          await sleep(rateLimitDelayMs);
           attempt++;
           if (attempt >= maxRetries) {
             console.error(`[${contextName}] Failed after ${maxRetries} attempts: ${JSON.stringify(result)}`);
@@ -138,11 +161,28 @@ async function withRetry<T>(
       return result;
     } catch (error) {
       console.error(`[${contextName}] Caught unhandled exception:`, error);
-      // TODO: Add logic here to retry on network timeouts as well
-      return {} as T;
+      attempt++;
+      if (attempt >= maxRetries) {
+        console.error(`[${contextName}] Completely failed after ${maxRetries} proxy/network attempts.`);
+        return {} as T; 
+      }
+
+      const delay = baseDelayMs * Math.pow(2, attempt - 1);
+      console.log(`[${contextName}] Retrying with a NEW PROXY in ${delay}ms...`);
+      await sleep(delay);
     }
   }
   return {} as T;
+}
+
+async function saveProgress() {
+  const allTicketOptions: TrainAvailability[] = all_trains.flatMap(train => train.availInfo);
+
+  allTicketOptions.sort((a, b) => b.predictionPercentage - a.predictionPercentage);
+
+  const filename = `train_availability_${quota}_${seatClass}_${sleepDurationMs}_with_retry.json`;
+  await Bun.write(filename, JSON.stringify(allTicketOptions, null, 2));
+  console.log(`💾 Progress saved to ${filename}`);
 }
 
 async function fetchAllTrainData() {
@@ -165,7 +205,6 @@ async function fetchAllTrainData() {
             let dateAttempts = 0;
             let seatAvail: any;
 
-            // Loop to handle the "Not available for booking" error by moving to next date
             while (dateAttempts < maxDateChecks) {
               seatAvail = await withRetry(
                 () => getAvailability(data.train_no, fs, es, searchDate, seatClass, quota),
@@ -174,29 +213,30 @@ async function fetchAllTrainData() {
                 `getAvailability(Train: ${data.train_no}, Date: ${searchDate})`
               );
 
-              // Check for the specific date unavailability error
               if (seatAvail && seatAvail.success === false && seatAvail.error === 'Sorry, this train is not available for booking for this date') {
                 console.error(`[Train ${data.train_no}] Not available on ${searchDate}. Moving to next date...`);
-                searchDate = getNextDate(searchDate); 
+                searchDate = getNextDate(searchDate);
                 dateAttempts++;
-                await sleep(sleepDurationMs); 
+                await sleep(sleepDurationMs);
                 continue;
               }
 
-              break; 
+              break;
             }
 
             if (seatAvail?.success && seatAvail.data?.availability) {
               const { availability } = seatAvail.data;
+              let addedNewData = false
 
               availability.forEach((avail: IRCTCAvailabilityResponse) => {
                 if (avail.canBook) {
+                  addedNewData = true;
                   const info: TrainAvailability = {
                     quota,
-                    avail_date: avail.date, 
+                    avail_date: avail.date,
                     train_no: data.train_no,
                     train_name: data.train_name,
-                    searched_for_date: searchDate, 
+                    searched_for_date: searchDate,
                     status: avail.status,
                     availabilityText: avail.availabilityText,
                     prediction: avail.prediction,
@@ -212,6 +252,9 @@ async function fetchAllTrainData() {
                   }
                 }
               });
+              if (addedNewData) {
+                await saveProgress();
+              }
             }
 
             await sleep(sleepDurationMs);
@@ -225,13 +268,6 @@ async function fetchAllTrainData() {
       }
     }
   }
-
-  const allTicketOptions: TrainAvailability[] = all_trains.flatMap(train => train.availInfo);
-  allTicketOptions.sort((a, b) => b.predictionPercentage - a.predictionPercentage);
-
-  await Bun.write(`train_availability_${quota}_${seatClass}_${sleepDurationMs}_with_retry.json`, JSON.stringify(allTicketOptions, null, 2));
-
-  console.log("Successfully saved data to JSON.");
 }
 
 fetchAllTrainData();
