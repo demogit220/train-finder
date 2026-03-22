@@ -1,5 +1,6 @@
 import { ProxyPool } from './proxyPool';
-import { searchTrainBetweenStations, getAvailability } from 'irctc-connect';
+import { searchTrainBetweenStations, getAvailability, getTrainInfo } from 'irctc-connect';
+import { scrapeErailScheduleFast } from './scrape_data';
 
 enum SeatClass {
   Sleeper = "SL",
@@ -30,6 +31,7 @@ interface TrainAvailability {
   prediction: string;
   predictionPercentage: number;
   coachType: SeatClass;
+  route: string;
 }
 
 interface TrainData {
@@ -66,6 +68,8 @@ const maxDateChecks = 7;
 const maxRetries = 3;
 const baseDelayMs = 500;
 const rateLimitDelayMs = 60 * 1000;
+const trainScheduleCache = new Map<string, number[]>();
+const deadTrainCache = new Set<string>();
 const originalFetch = globalThis.fetch;
 
 if (USE_PROXY) {
@@ -89,7 +93,6 @@ globalThis.fetch = async (url: string | Request | URL, init?: RequestInit) => {
     signal: AbortSignal.timeout(15000),
   };
 
-  // Conditionally add the proxy if the user wants it
   if (USE_PROXY) {
     const proxy = pool.getRandom();
     if (proxy) {
@@ -231,15 +234,29 @@ async function fetchAllTrainData() {
           `searchTrainBetweenStations(${fs}, ${es})`
         );
 
-        if (!result?.data) continue;
+        if (!result?.data || !result.success) continue;
 
         for (const data of result.data as any[]) {
+          if (deadTrainCache.has(data.train_no)) {
+            console.log(`💀 [Train ${data.train_no}] On blacklist. Skipping all dates.`);
+            continue;
+          }
+
           try {
             let searchDate = BASE_DATE;
             let dateAttempts = 0;
+            let apiStrikes = 0;
             let seatAvail: any;
-            // offsets: 0-Sun, 1-Mon, ..., 6-Sat (NOTE: but for some trains it starts from Monday as 0, so we need to adjust accordingly)
-            const validDays = parseRunningDays(data.running_days);
+            let validDays: number[] = [];
+            // offsets: 0-Sun, 1-Mon, ..., 6-Sat
+            if (trainScheduleCache.has(data.train_no)) {
+              console.log(`[Train ${data.train_no}] Using cached schedule data.`);
+              validDays = trainScheduleCache.get(data.train_no);
+            } else {
+              console.log(`[Train ${data.train_no}] Fetching schedule data for the first time.`);
+              validDays = await scrapeErailScheduleFast(data.train_no);
+              trainScheduleCache.set(data.train_no, validDays);
+            }
 
             while (dateAttempts < maxDateChecks) {
               const targetDayIndex = getDayOfWeekIndex(searchDate);
@@ -262,7 +279,12 @@ async function fetchAllTrainData() {
                 console.error(`[Train ${data.train_no}] Not available on ${searchDate}. Moving to next date...`);
                 searchDate = getNextDate(searchDate);
                 dateAttempts++;
+                apiStrikes++
                 await sleep(sleepDurationMs);
+                if (apiStrikes > 1) {
+                  deadTrainCache.add(data.train_no);
+                  break
+                }
                 continue;
               }
 
@@ -287,6 +309,7 @@ async function fetchAllTrainData() {
                     prediction: avail.prediction,
                     predictionPercentage: avail.predictionPercentage,
                     coachType: seatClass,
+                    route: `${fs}-${es}`
                   };
 
                   const existing = all_trains.find(t => t.train_no === data.train_no);
