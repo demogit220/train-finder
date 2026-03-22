@@ -71,9 +71,10 @@ const rateLimitDelayMs = 60 * 1000;
 const trainScheduleCache = new Map<string, number[]>();
 const deadTrainCache = new Set<string>();
 const originalFetch = globalThis.fetch;
+let pool: ProxyPool;
 
 if (USE_PROXY) {
-  const pool = new ProxyPool(
+  pool = new ProxyPool(
     "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/countries/IN/data.txt"
   );
 
