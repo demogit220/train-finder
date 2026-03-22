@@ -10,6 +10,8 @@
     "typescript": "^5"
   },
   "dependencies": {
-    "irctc-connect": "^2.1.3"
+    "cheerio": "^1.2.0",
+    "irctc-connect": "^2.1.3",
+    "playwright": "^1.58.2"
   }
 }
